@@ -154,7 +154,7 @@ class StationTelemetryHub(private val context: Context) {
                 } catch (t: Throwable) {
                     Log.w(TAG, "Clock ticker error", t)
                 }
-                delay(20_000L)
+                delay(10_000L)
             }
         }
 
@@ -310,12 +310,19 @@ class StationTelemetryHub(private val context: Context) {
         val tz = TimeZone.getDefault()
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { timeZone = tz }
         val dateFmt = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).apply { timeZone = tz }
+        val nextTime = timeFmt.format(now)
+        val nextDate = dateFmt.format(now)
+        val nextTz = tz.id
+        val current = _telemetry.value.clock
+        if (current.timeText == nextTime && current.dateText == nextDate && current.timezoneId == nextTz) {
+            return
+        }
         _telemetry.update {
             it.copy(
                 clock = ClockInfo(
-                    timeText = timeFmt.format(now),
-                    dateText = dateFmt.format(now),
-                    timezoneId = tz.id,
+                    timeText = nextTime,
+                    dateText = nextDate,
+                    timezoneId = nextTz,
                     timestampMs = now.time,
                 )
             )

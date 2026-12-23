@@ -88,6 +88,7 @@ class BleStationManager(private val context: Context) {
     private var mtuFallbackJob: Job? = null
 
     private var pendingWriteDeferred: CompletableDeferred<Int>? = null
+    private var pendingDescriptorDeferred: CompletableDeferred<Int>? = null
     private var btReceiverRegistered = false
 
     private val deviceMap = LinkedHashMap<String, ScannedBleDevice>()
@@ -383,6 +384,8 @@ class BleStationManager(private val context: Context) {
         mtuFallbackJob = null
         pendingWriteDeferred?.cancel()
         pendingWriteDeferred = null
+        pendingDescriptorDeferred?.cancel()
+        pendingDescriptorDeferred = null
         writableCharacteristic = null
         val gatt = activeGatt
         activeGatt = null
@@ -506,28 +509,37 @@ class BleStationManager(private val context: Context) {
             }
 
             writableCharacteristic = characteristic
-            _snapshot.update {
-                it.copy(
-                    state = BleConnectionState.CONNECTED,
-                    lastError = null,
-                    reconnectAttempt = 0,
-                )
-            }
-            addLog("SYS", "Ready — Phone Station GATT characteristic bound")
-
-            // Optional bidirectional command channel (joystick -> phone)
             val cmdChar = service.getCharacteristic(commandCharacteristicUuid)
-            if (cmdChar != null &&
-                (cmdChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
-            ) {
-                enableCommandNotifications(gatt, cmdChar)
-            } else {
-                addLog("SYS", "CMD notify char not found (update ESP32 sketch for joystick toggle)")
-            }
 
-            try {
-                gatt.readRemoteRssi()
-            } catch (_: Exception) {
+            // Subscribe to optional bidirectional CMD channel BEFORE marking CONNECTED
+            // so the very first telemetry sync never collides with writeDescriptor().
+            scope.launch {
+                if (cmdChar != null &&
+                    (cmdChar.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                ) {
+                    writeMutex.withLock {
+                        if (activeGatt === gatt) {
+                            enableCommandNotificationsLocked(gatt, cmdChar)
+                        }
+                    }
+                } else {
+                    addLog("SYS", "CMD notify char not found (update ESP32 sketch for joystick toggle)")
+                }
+
+                if (activeGatt === gatt) {
+                    _snapshot.update {
+                        it.copy(
+                            state = BleConnectionState.CONNECTED,
+                            lastError = null,
+                            reconnectAttempt = 0,
+                        )
+                    }
+                    addLog("SYS", "Ready — Phone Station GATT characteristic bound")
+                    try {
+                        gatt.readRemoteRssi()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
 
@@ -559,6 +571,14 @@ class BleStationManager(private val context: Context) {
             pendingWriteDeferred?.complete(status)
         }
 
+        override fun onDescriptorWrite(
+            gatt: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            pendingDescriptorDeferred?.complete(status)
+        }
+
         override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 _snapshot.update { it.copy(rssi = rssi) }
@@ -568,7 +588,7 @@ class BleStationManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
-    private fun enableCommandNotifications(
+    private suspend fun enableCommandNotificationsLocked(
         gatt: BluetoothGatt,
         cmdChar: BluetoothGattCharacteristic,
     ) {
@@ -580,6 +600,8 @@ class BleStationManager(private val context: Context) {
             }
             val descriptor = cmdChar.getDescriptor(cccdUuid)
             if (descriptor != null) {
+                val deferred = CompletableDeferred<Int>()
+                pendingDescriptorDeferred = deferred
                 val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     gatt.writeDescriptor(
                         descriptor,
@@ -589,14 +611,26 @@ class BleStationManager(private val context: Context) {
                     descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                     gatt.writeDescriptor(descriptor)
                 }
-                addLog(
-                    if (ok) "SYS" else "ERR",
-                    if (ok) "Joystick command channel subscribed" else "CCCD write failed for CMD char"
-                )
+                if (ok) {
+                    val status = withTimeoutOrNull(2_000L) { deferred.await() }
+                    pendingDescriptorDeferred = null
+                    addLog(
+                        if (status == BluetoothGatt.GATT_SUCCESS) "SYS" else "ERR",
+                        if (status == BluetoothGatt.GATT_SUCCESS) {
+                            "Joystick command channel subscribed"
+                        } else {
+                            "CMD CCCD write status=${status ?: "TIMEOUT"}"
+                        }
+                    )
+                } else {
+                    pendingDescriptorDeferred = null
+                    addLog("ERR", "CCCD write failed for CMD char")
+                }
             } else {
                 addLog("ERR", "CMD characteristic missing CCCD (0x2902) descriptor")
             }
         } catch (t: Throwable) {
+            pendingDescriptorDeferred = null
             addLog("ERR", "CMD notification setup error: ${t.message}")
         }
     }

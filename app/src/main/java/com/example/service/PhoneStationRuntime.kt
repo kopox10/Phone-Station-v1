@@ -66,7 +66,9 @@ object PhoneStationRuntime {
     private var settingsJob: Job? = null
     private var syncJob: Job? = null
     private var commandJob: Job? = null
+    @Volatile
     private var lastSentPayload: String = ""
+    @Volatile
     private var lastSentTimeMs: Long = 0L
 
     fun ensureInitialized(context: Context) {
@@ -105,44 +107,68 @@ object PhoneStationRuntime {
 
         syncJob?.cancel()
         syncJob = scope.launch {
-            combine(
-                telemetryHub.telemetry,
-                _settings,
-                bleManager.snapshot,
-            ) { tel, cfg, conn ->
-                Triple(
-                    StationProtocol.buildPayload(tel, cfg),
-                    conn.state,
-                    conn.lastSyncTimeMs,
-                )
-            }
-                .distinctUntilChanged { old, new ->
-                    old.first == new.first && old.second == new.second
+            launch {
+                combine(
+                    telemetryHub.telemetry,
+                    _settings,
+                    bleManager.snapshot,
+                ) { tel, cfg, conn ->
+                    StationProtocol.buildPayload(tel, cfg) to conn.state
                 }
-                .collect { (payload, state, _) ->
-                    try {
-                        if (state == BleConnectionState.CONNECTED) {
-                            val now = System.currentTimeMillis()
-                            val changed = payload != lastSentPayload
-                            if (changed || (now - lastSentTimeMs) > 60_000L) {
-                                delay(250L)
-                                if (bleManager.isConnected()) {
+                    .distinctUntilChanged()
+                    .collect { (payload, state) ->
+                        try {
+                            if (state == BleConnectionState.CONNECTED) {
+                                delay(180L)
+                                if (bleManager.isConnected() && payload != lastSentPayload) {
                                     val sent = bleManager.sendPayload(payload)
                                     if (sent) {
                                         lastSentPayload = payload
                                         lastSentTimeMs = System.currentTimeMillis()
                                     }
                                 }
+                            } else {
+                                lastSentPayload = ""
+                                lastSentTimeMs = 0L
                             }
-                        } else {
-                            lastSentPayload = ""
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Error in BLE telemetry sync loop", t)
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "Error in BLE telemetry sync loop", t)
                     }
+            }
+
+            // Periodic watchdog: retries failed sends quickly (every 3s) and sends a fresh
+            // time/telemetry heartbeat every 60s even when no field changed.
+            while (true) {
+                delay(3_000L)
+                try {
+                    if (bleManager.isConnected()) {
+                        val payload = StationProtocol.buildPayload(
+                            telemetryHub.telemetry.value,
+                            _settings.value,
+                        )
+                        val now = System.currentTimeMillis()
+                        val needsRetry = payload != lastSentPayload
+                        val needsHeartbeat = (now - lastSentTimeMs) >= 60_000L
+                        if (needsRetry || needsHeartbeat) {
+                            val sent = bleManager.sendPayload(payload)
+                            if (sent) {
+                                lastSentPayload = payload
+                                lastSentTimeMs = System.currentTimeMillis()
+                            }
+                        }
+                    } else {
+                        lastSentPayload = ""
+                        lastSentTimeMs = 0L
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Error in BLE heartbeat/retry loop", t)
                 }
+            }
         }
 
         commandJob?.cancel()
