@@ -351,9 +351,9 @@ void parsePayload(const String& payload) {
   needsDisplayRefresh = true;
 }
 
-void processIncomingChunk(const std::string& raw) {
+void processIncomingChunk(const String& raw) {
   portENTER_CRITICAL(&rxMux);
-  rxBuffer += String(raw.c_str());
+  rxBuffer += raw;
 
   // Guard against runaway memory if incomplete garbage arrives
   if (rxBuffer.length() > 4096) {
@@ -403,10 +403,17 @@ class StationServerCallbacks : public BLEServerCallbacks {
 
 class StationCharCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* characteristic) override {
-    std::string val = characteristic->getValue();
-    if (!val.empty()) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+    String val = characteristic->getValue();
+    if (val.length() > 0) {
       processIncomingChunk(val);
     }
+#else
+    std::string val = characteristic->getValue();
+    if (!val.empty()) {
+      processIncomingChunk(String(val.c_str()));
+    }
+#endif
   }
 };
 
