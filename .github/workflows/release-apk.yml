@@ -1,0 +1,96 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v1.1)"
+        required: true
+        default: "v1.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug keystore
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkey -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey \
+                -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Run protocol unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests com.example.StationProtocolTest
+
+      - name: Build v1.1 APK
+        run: ./gradlew :app:assembleDebug
+
+      - name: Determine release tag & rename APK
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          APK_NAME="PhoneStation-${TAG}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          echo "apk=$APK_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.apk }}
+          path: ${{ steps.meta.outputs.apk }}
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Phone Station ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            ### Phone Station ${{ steps.meta.outputs.tag }}
+
+            - **Android APK:** `${{ steps.meta.outputs.apk }}` (install directly on Android 12–17)
+            - **ESP32 Firmware:** `phone_station_esp32.ino` (reflash over USB via Arduino IDE to enable v1.1 features)
+
+            #### Highlights
+            - 8 new synced LCD display & automation settings (sleep timer, quiet hours, notification popup, auto-cycle, scroll speed, marquee wrap, 12h/24h clock + date on Home, low-battery flash, default home page)
+            - Per-app Notification Filter (quick mute/unmute in Notifications tab + package filter in Settings)
+            - Joystick Page 4 (`SYSTEM`) short press sends `CMD:TOGGLE_HOTSPOT`
+          files: |
+            ${{ steps.meta.outputs.apk }}
+            esp32/phone_station_esp32.ino
