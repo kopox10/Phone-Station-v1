@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Phone Station V1</string>
+    <string name="notification_channel_name">Phone Station Service</string>
+    <string name="notification_channel_desc">Maintains the BLE link to your ESP32 Phone Station LCD</string>
+    <string name="notification_listener_label">Phone Station V1 Notifications</string>
+    <string name="action_reconnect">Reconnect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_stop_service">Stop</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_scanning">Scanning</string>
+    <string name="status_connecting">Connecting</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Phone Station V1",
+  "description": "BLE phone telemetry station connecting Android to an ESP32 16x2 I2C LCD display with live battery, clock, notifications, music, and mobile data status.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
