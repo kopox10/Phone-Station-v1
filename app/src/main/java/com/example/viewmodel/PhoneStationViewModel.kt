@@ -231,6 +231,93 @@ class PhoneStationViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    fun setBacklightSleepSeconds(seconds: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setBacklightSleepSeconds(seconds) }
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setQuietHoursEnabled(enabled) }
+    }
+
+    fun setQuietHoursStartHour(hour: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setQuietHoursStartHour(hour) }
+    }
+
+    fun setQuietHoursEndHour(hour: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setQuietHoursEndHour(hour) }
+    }
+
+    fun setNotifPopupSeconds(seconds: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setNotifPopupSeconds(seconds) }
+    }
+
+    fun setAutoCycleSeconds(seconds: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setAutoCycleSeconds(seconds) }
+    }
+
+    fun setScrollSpeed(speed: com.example.model.ScrollSpeed) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setScrollSpeed(speed) }
+    }
+
+    fun setMarqueeWrap(wrap: Boolean) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setMarqueeWrap(wrap) }
+    }
+
+    fun setUse24HourClock(use24Hour: Boolean) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setUse24HourClock(use24Hour) }
+    }
+
+    fun setShowDateOnHome(show: Boolean) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setShowDateOnHome(show) }
+    }
+
+    fun setLowBatteryFlashEnabled(enabled: Boolean) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setLowBatteryFlashEnabled(enabled) }
+    }
+
+    fun setLowBatteryThreshold(percent: Int) {
+        viewModelScope.launch { PhoneStationRuntime.settingsRepository.setLowBatteryThreshold(percent) }
+    }
+
+    fun toggleMutedNotificationPackage(packageName: String) {
+        viewModelScope.launch {
+            PhoneStationRuntime.settingsRepository.toggleMutedNotificationPackage(packageName)
+        }
+    }
+
+    fun addMutedNotificationPackage(packageName: String) {
+        val cleaned = packageName.trim().lowercase()
+        if (cleaned.isEmpty()) {
+            _toastMessage.value = "Enter a valid app package name"
+            return
+        }
+        viewModelScope.launch {
+            PhoneStationRuntime.settingsRepository.addMutedNotificationPackage(cleaned)
+            _toastMessage.value = "Muted $cleaned from ESP32"
+        }
+    }
+
+    fun removeMutedNotificationPackage(packageName: String) {
+        viewModelScope.launch {
+            PhoneStationRuntime.settingsRepository.removeMutedNotificationPackage(packageName)
+        }
+    }
+
+    fun setDefaultPage(pageIndex: Int) {
+        val safe = pageIndex.coerceIn(0, 4)
+        viewModelScope.launch {
+            PhoneStationRuntime.settingsRepository.setDefaultPage(safe)
+            _lcdPreviewPage.value = safe
+        }
+    }
+
+    fun resetDisplaySettings() {
+        viewModelScope.launch {
+            PhoneStationRuntime.settingsRepository.resetDisplaySettings()
+            _toastMessage.value = "Display settings reset to defaults"
+        }
+    }
+
     fun openNotificationListenerSettings() {
         DevicePermissions.openNotificationListenerSettings(getApplication())
     }

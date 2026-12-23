@@ -289,7 +289,10 @@ fun DashboardScreen(
                 )
                 TelemetryTile(
                     label = "Local Time",
-                    value = tel.clock.timeText,
+                    value = com.example.protocol.StationProtocol.formatClockForDisplay(
+                        tel.clock.timeText,
+                        cfg.use24HourClock,
+                    ),
                     subtitle = tel.clock.dateText,
                     icon = Icons.Rounded.Schedule,
                     modifier = Modifier.weight(1f),

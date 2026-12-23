@@ -86,10 +86,12 @@ static const char* FRAME_END   = "\nPS>>>\n";
 
 LiquidCrystal_I2C lcd(I2C_ADDR, 16, 2);
 
-// Reassembly + parsing handles TIME, DATE, BAT, DATA,
-// NOTIF_COUNT, NOTIF (App|Body), SONG, ARTIST, DEVICE.
+// Reassembly + parsing handles TIME, DATE, BAT, CHG, DATA,
+// NOTIF_COUNT, NOTIF (App|Body), SONG, ARTIST, DEVICE, plus
+// BL_SLEEP, QUIET, POPUP, CYCLE, SCROLL_MS, WRAP, DATE_HOME,
+// LOW_BAT, and DEF_PAGE from the Android Settings tab.
 // UP/LEFT -> previous page | DOWN/RIGHT -> next page
-// PRESS -> HOME (on BLE/DATA page: short press=CMD:TOGGLE_HOTSPOT, long=HOME).
+// PRESS -> default page (on BLE/DATA page: short=CMD:TOGGLE_HOTSPOT, long=default).
 // See /esp32/phone_station_esp32.ino for the complete sketch.
 """.trimIndent()
 }

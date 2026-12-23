@@ -6,10 +6,12 @@ import com.example.model.MediaInfo
 import com.example.model.MobileDataInfo
 import com.example.model.MobileDataState
 import com.example.model.PhoneNotificationItem
+import com.example.model.ScrollSpeed
 import com.example.model.StationSettings
 import com.example.model.StationTelemetry
 import com.example.protocol.StationProtocol
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,12 +48,22 @@ class StationProtocolTest {
             TIME:21:30
             DATE:22.12.2026
             BAT:85
+            CHG:0
             DATA:ON
             NOTIF_COUNT:1
             NOTIF:WhatsApp|New message
             SONG:Careless Whisper
             ARTIST:George Michael
             DEVICE:Nothing Phone
+            BL_SLEEP:0
+            QUIET:0
+            POPUP:5
+            CYCLE:0
+            SCROLL_MS:360
+            WRAP:1
+            DATE_HOME:0
+            LOW_BAT:0
+            DEF_PAGE:0
         """.trimIndent()
 
         assertEquals(expected, payload)
@@ -124,6 +136,61 @@ class StationProtocolTest {
         val fieldsDisabled = StationProtocol.parseFields(payloadDisabled)
         assertEquals("0", fieldsDisabled["NOTIF_COUNT"])
         assertTrue(fieldsDisabled["NOTIF"]?.contains("123456") == false)
+    }
+
+    @Test
+    fun custom_display_settings_format_and_filter_correctly() {
+        assertEquals("9:30 PM", StationProtocol.formatClockForDisplay("21:30", use24HourClock = false))
+        assertEquals("12:05 AM", StationProtocol.formatClockForDisplay("00:05", use24HourClock = false))
+        assertEquals("12:45 PM", StationProtocol.formatClockForDisplay("12:45", use24HourClock = false))
+        assertEquals("21:30", StationProtocol.formatClockForDisplay("21:30", use24HourClock = true))
+
+        val quietCfg = StationSettings(quietHoursEnabled = true, quietHoursStartHour = 22, quietHoursEndHour = 7)
+        assertTrue(StationProtocol.isWithinQuietHours("23:15", quietCfg))
+        assertTrue(StationProtocol.isWithinQuietHours("06:59", quietCfg))
+        assertFalse(StationProtocol.isWithinQuietHours("07:00", quietCfg))
+        assertFalse(StationProtocol.isWithinQuietHours("15:30", quietCfg))
+
+        val telemetry = StationTelemetry(
+            battery = BatteryInfo(levelPercent = 18, isCharging = true),
+            clock = ClockInfo(timeText = "23:10", dateText = "23.12.2026"),
+            notificationAccessGranted = true,
+            notifications = listOf(
+                PhoneNotificationItem("n1", "com.noisy.app", "Noisy", "Sale", "50% off", 2L),
+                PhoneNotificationItem("n2", "com.whatsapp", "WhatsApp", "Sam", "Hey!", 1L),
+            ),
+        )
+        val settings = StationSettings(
+            backlightSleepSeconds = 60,
+            quietHoursEnabled = true,
+            quietHoursStartHour = 22,
+            quietHoursEndHour = 7,
+            notifPopupSeconds = 8,
+            autoCycleSeconds = 10,
+            scrollSpeed = ScrollSpeed.FAST,
+            marqueeWrap = false,
+            use24HourClock = false,
+            showDateOnHome = true,
+            lowBatteryFlashEnabled = true,
+            lowBatteryThreshold = 20,
+            mutedNotificationPackages = setOf("com.noisy.app"),
+            defaultPage = 4,
+        )
+
+        val fields = StationProtocol.parseFields(StationProtocol.buildPayload(telemetry, settings))
+        assertEquals("11:10 PM", fields["TIME"])
+        assertEquals("1", fields["CHG"])
+        assertEquals("1", fields["NOTIF_COUNT"])
+        assertEquals("WhatsApp|Sam - Hey!", fields["NOTIF"])
+        assertEquals("60", fields["BL_SLEEP"])
+        assertEquals("1", fields["QUIET"])
+        assertEquals("8", fields["POPUP"])
+        assertEquals("10", fields["CYCLE"])
+        assertEquals("200", fields["SCROLL_MS"])
+        assertEquals("0", fields["WRAP"])
+        assertEquals("1", fields["DATE_HOME"])
+        assertEquals("20", fields["LOW_BAT"])
+        assertEquals("4", fields["DEF_PAGE"])
     }
 
     @Test

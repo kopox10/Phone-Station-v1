@@ -81,6 +81,7 @@ struct StationData {
   String timeStr = "--:--";
   String dateStr = "--.--.----";
   String batteryStr = "--";
+  bool isCharging = false;
   String dataStr = "OFF";
   int notifCount = 0;
   String notifApp = "None";
@@ -90,9 +91,40 @@ struct StationData {
   String deviceStr = "Waiting phone";
 } station;
 
+// Synced settings received from the Phone Station Android app
+struct StationConfig {
+  unsigned long backlightSleepSec = 0;  // 0 = Always On
+  bool quietHoursActive = false;        // Computed on phone in local time
+  unsigned long notifPopupSec = 5;      // 0 = Off
+  unsigned long autoCycleSec = 0;       // 0 = Off
+  unsigned long scrollIntervalMs = 360; // SLOW=550, NORM=360, FAST=200
+  bool marqueeWrap = true;              // true = continuous loop, false = pause & reset
+  bool showDateOnHome = false;          // true = show DATE on Home line 1
+  int lowBatThreshold = 0;              // 0 = Off, else 5..50%
+  int defaultPage = 0;                  // 0..4
+} cfg;
+
 // 5 LCD pages: 0=HOME, 1=NOTIFICATIONS, 2=BATTERY, 3=SYSTEM, 4=MUSIC
 int currentPage = 0;
 const int PAGE_COUNT = 5;
+bool appliedInitialDefaultPage = false;
+
+// Backlight power / quiet hours / low-battery flash state
+bool backlightOn = true;
+unsigned long lastActivityMs = 0;
+unsigned long quietWakeUntilMs = 0;
+unsigned long lastLowBatToggleMs = 0;
+bool lowBatFlashPhase = false;
+
+// Notification popup override state
+bool popupActive = false;
+unsigned long popupUntilMs = 0;
+int pageBeforePopup = 0;
+String lastSeenNotifSig = "";
+bool hasSeenFirstNotif = false;
+
+// Auto-cycle slideshow state
+unsigned long lastCycleMs = 0;
 
 // Joystick debouncing
 int joyCenterX = 2048;
@@ -116,7 +148,6 @@ String feedbackLine2 = "";
 
 // Scrolling for long notification / music strings
 unsigned long lastScrollMs = 0;
-const unsigned long SCROLL_INTERVAL_MS = 380;
 const unsigned long SCROLL_PAUSE_MS = 1200;
 int scrollIndex = 0;
 bool scrollPaused = true;
@@ -158,15 +189,47 @@ String pad16(const String& s) {
 
 String sliceScroll16(const String& full, int offset) {
   if (full.length() <= LCD_COLS) return pad16(full);
-  String padded = full + "   ";
-  String out = "";
-  for (int i = 0; i < LCD_COLS; i++) {
-    out += padded[(offset + i) % padded.length()];
+  if (cfg.marqueeWrap) {
+    String padded = full + "   ";
+    String out = "";
+    for (int i = 0; i < LCD_COLS; i++) {
+      out += padded[(offset + i) % padded.length()];
+    }
+    return out;
   }
-  return out;
+  int maxStart = (int)full.length() - LCD_COLS;
+  int clamped = offset;
+  if (clamped < 0) clamped = 0;
+  if (clamped > maxStart) clamped = maxStart;
+  return pad16(full.substring(clamped, clamped + LCD_COLS));
+}
+
+void wakeBacklight(unsigned long now, unsigned long quietOverrideMs = 15000UL) {
+  lastActivityMs = now;
+  if (cfg.quietHoursActive) {
+    quietWakeUntilMs = now + quietOverrideMs;
+  }
+  if (!backlightOn) {
+    lcd.backlight();
+    backlightOn = true;
+  }
+}
+
+void setBacklight(bool on) {
+  if (on != backlightOn) {
+    backlightOn = on;
+    if (on) lcd.backlight();
+    else lcd.noBacklight();
+  }
 }
 
 void parsePayload(const String& payload) {
+  unsigned long now = millis();
+  String prevNotifApp = station.notifApp;
+  String prevNotifBody = station.notifBody;
+  int prevNotifCount = station.notifCount;
+  bool gotNotifField = false;
+
   int start = 0;
   while (start < (int)payload.length()) {
     int nl = payload.indexOf('\n', start);
@@ -186,9 +249,11 @@ void parsePayload(const String& payload) {
     if (key == "TIME") station.timeStr = sanitizeAscii(val);
     else if (key == "DATE") station.dateStr = sanitizeAscii(val);
     else if (key == "BAT") station.batteryStr = sanitizeAscii(val);
+    else if (key == "CHG") station.isCharging = (val.toInt() != 0);
     else if (key == "DATA") station.dataStr = sanitizeAscii(val);
     else if (key == "NOTIF_COUNT") station.notifCount = val.toInt();
     else if (key == "NOTIF") {
+      gotNotifField = true;
       int pipe = val.indexOf('|');
       if (pipe >= 0) {
         station.notifApp = sanitizeAscii(val.substring(0, pipe));
@@ -197,21 +262,92 @@ void parsePayload(const String& payload) {
         station.notifApp = "Alert";
         station.notifBody = sanitizeAscii(val);
       }
-      scrollIndex = 0;
-      scrollPaused = true;
-      lastScrollMs = millis();
+      if (station.notifApp != prevNotifApp || station.notifBody != prevNotifBody) {
+        scrollIndex = 0;
+        scrollPaused = true;
+        lastScrollMs = now;
+      }
     } else if (key == "SONG") {
-      station.songStr = sanitizeAscii(val);
-      if (station.songStr.length() == 0) station.songStr = "Nothing playing";
-      scrollIndex = 0;
-      scrollPaused = true;
-      lastScrollMs = millis();
+      String nextSong = sanitizeAscii(val);
+      if (nextSong.length() == 0) nextSong = "Nothing playing";
+      if (nextSong != station.songStr) {
+        station.songStr = nextSong;
+        scrollIndex = 0;
+        scrollPaused = true;
+        lastScrollMs = now;
+      }
     } else if (key == "ARTIST") {
       station.artistStr = sanitizeAscii(val);
     } else if (key == "DEVICE") {
       station.deviceStr = sanitizeAscii(val);
+    } else if (key == "BL_SLEEP") {
+      long sec = val.toInt();
+      cfg.backlightSleepSec = sec > 0 ? (unsigned long)sec : 0UL;
+    } else if (key == "QUIET") {
+      cfg.quietHoursActive = (val.toInt() != 0);
+    } else if (key == "POPUP") {
+      long sec = val.toInt();
+      cfg.notifPopupSec = sec > 0 ? (unsigned long)sec : 0UL;
+    } else if (key == "CYCLE") {
+      long sec = val.toInt();
+      unsigned long nextCycle = sec > 0 ? (unsigned long)sec : 0UL;
+      if (nextCycle != cfg.autoCycleSec) {
+        cfg.autoCycleSec = nextCycle;
+        lastCycleMs = now;
+      }
+    } else if (key == "SCROLL_MS") {
+      long ms = val.toInt();
+      if (ms >= 120 && ms <= 1200) {
+        cfg.scrollIntervalMs = (unsigned long)ms;
+      }
+    } else if (key == "WRAP") {
+      cfg.marqueeWrap = (val.toInt() != 0);
+    } else if (key == "DATE_HOME") {
+      cfg.showDateOnHome = (val.toInt() != 0);
+    } else if (key == "LOW_BAT") {
+      int pct = val.toInt();
+      cfg.lowBatThreshold = (pct >= 5 && pct <= 50) ? pct : 0;
+    } else if (key == "DEF_PAGE") {
+      int p = val.toInt();
+      if (p >= 0 && p < PAGE_COUNT) {
+        cfg.defaultPage = p;
+        if (!appliedInitialDefaultPage) {
+          appliedInitialDefaultPage = true;
+          currentPage = p;
+        }
+      }
     }
   }
+
+  // Trigger Notification Popup Override when a brand-new active notification arrives
+  if (gotNotifField) {
+    String sig = String(station.notifCount) + "|" + station.notifApp + "|" + station.notifBody;
+    if (!hasSeenFirstNotif) {
+      hasSeenFirstNotif = true;
+      lastSeenNotifSig = sig;
+    } else if (sig != lastSeenNotifSig) {
+      lastSeenNotifSig = sig;
+      bool isNewAlert = station.notifCount > 0 &&
+                        (station.notifApp != prevNotifApp ||
+                         station.notifBody != prevNotifBody ||
+                         station.notifCount > prevNotifCount);
+      if (isNewAlert && cfg.notifPopupSec > 0 && millis() >= feedbackUntilMs) {
+        if (!popupActive) {
+          pageBeforePopup = currentPage;
+        }
+        popupActive = true;
+        popupUntilMs = now + (cfg.notifPopupSec * 1000UL);
+        currentPage = 1; // NOTIFICATIONS page
+        scrollIndex = 0;
+        scrollPaused = true;
+        lastScrollMs = now;
+        if (!cfg.quietHoursActive) {
+          wakeBacklight(now);
+        }
+      }
+    }
+  }
+
   needsDisplayRefresh = true;
 }
 
@@ -281,7 +417,7 @@ void renderLcd(bool force) {
 
   switch (currentPage) {
     case 0: { // HOME
-      l1 = "PHONE STATION";
+      l1 = cfg.showDateOnHome ? station.dateStr : "PHONE STATION";
       String batPart = station.batteryStr + "%";
       int spaceCount = LCD_COLS - station.timeStr.length() - batPart.length();
       if (spaceCount < 1) spaceCount = 1;
@@ -293,7 +429,7 @@ void renderLcd(bool force) {
     case 1: { // NOTIFICATIONS
       if (station.notifCount <= 0) {
         l1 = "NOTIFS: 0";
-        l2 = "No active alerts";
+        l2 = (station.notifApp == "Filtered") ? "Filtered apps" : "No active alerts";
       } else {
         l1 = "N:" + String(station.notifCount) + " " + station.notifApp;
         l2 = sliceScroll16(station.notifBody, scrollIndex);
@@ -301,7 +437,8 @@ void renderLcd(bool force) {
       break;
     }
     case 2: { // BATTERY
-      l1 = "BATTERY: " + station.batteryStr + "%";
+      String chgFlag = (station.isCharging && station.batteryStr != "--") ? " CHG" : "";
+      l1 = "BAT: " + station.batteryStr + "%" + chgFlag;
       l2 = sliceScroll16(station.deviceStr, scrollIndex);
       break;
     }
@@ -349,19 +486,74 @@ void updateScrolling() {
     return;
   }
 
+  int maxOffset = cfg.marqueeWrap
+                    ? (int)(scrollTarget.length() + 3)
+                    : (int)(scrollTarget.length() - LCD_COLS + 1);
+  if (maxOffset < 1) maxOffset = 1;
+
   unsigned long now = millis();
-  unsigned long wait = scrollPaused ? SCROLL_PAUSE_MS : SCROLL_INTERVAL_MS;
+  unsigned long wait = scrollPaused ? SCROLL_PAUSE_MS : cfg.scrollIntervalMs;
   if (now - lastScrollMs >= wait) {
     lastScrollMs = now;
     if (scrollPaused) {
       scrollPaused = false;
     }
     scrollIndex++;
-    if (scrollIndex >= (int)(scrollTarget.length() + 3)) {
+    if (scrollIndex >= maxOffset) {
       scrollIndex = 0;
       scrollPaused = true;
     }
     needsDisplayRefresh = true;
+  }
+}
+
+void updateAutomation() {
+  unsigned long now = millis();
+
+  // Notification popup return
+  if (popupActive && now >= popupUntilMs) {
+    popupActive = false;
+    currentPage = pageBeforePopup;
+    scrollIndex = 0;
+    scrollPaused = true;
+    lastScrollMs = now;
+    lastCycleMs = now;
+    needsDisplayRefresh = true;
+  }
+
+  // Auto-cycle slideshow (paused during popup, joystick feedback, or within 4s of manual move)
+  if (cfg.autoCycleSec > 0 && !popupActive && feedbackUntilMs == 0 && (now - lastNavMs) > 4000UL) {
+    if ((now - lastCycleMs) >= cfg.autoCycleSec * 1000UL) {
+      lastCycleMs = now;
+      currentPage = (currentPage + 1) % PAGE_COUNT;
+      scrollIndex = 0;
+      scrollPaused = true;
+      lastScrollMs = now;
+      needsDisplayRefresh = true;
+    }
+  }
+
+  // Determine desired backlight state: Quiet hours -> Sleep timer -> Low battery flash
+  bool quietSuppressed = cfg.quietHoursActive && (now >= quietWakeUntilMs);
+  bool sleepSuppressed = (cfg.backlightSleepSec > 0) &&
+                         ((now - lastActivityMs) >= cfg.backlightSleepSec * 1000UL);
+
+  int batPct = station.batteryStr.toInt();
+  bool lowBatActive = (cfg.lowBatThreshold > 0) &&
+                      (station.batteryStr != "--") &&
+                      !station.isCharging &&
+                      (batPct <= cfg.lowBatThreshold);
+
+  if (quietSuppressed || sleepSuppressed) {
+    setBacklight(false);
+  } else if (lowBatActive) {
+    if (now - lastLowBatToggleMs >= 1200UL) {
+      lastLowBatToggleMs = now;
+      lowBatFlashPhase = !lowBatFlashPhase;
+    }
+    setBacklight(lowBatFlashPhase);
+  } else {
+    setBacklight(true);
   }
 }
 
@@ -392,20 +584,23 @@ void pollJoystick() {
   // Button press handling:
   //   - On Page 3 (SYSTEM / BLE & DATA):
   //       short press -> send CMD:TOGGLE_HOTSPOT to phone
-  //       long press (>700ms) -> return to HOME page
+  //       long press (>700ms) -> return to default page
   //   - On all other pages:
-  //       press -> return to HOME page
+  //       press -> return to default page
   if (sw == LOW && lastSwState == HIGH && (now - lastSwMs) > SW_DEBOUNCE_MS) {
     lastSwMs = now;
     swPressStartMs = now;
     swHeld = true;
     swLongFired = false;
+    wakeBacklight(now);
   } else if (sw == LOW && swHeld && !swLongFired && (now - swPressStartMs) >= SW_LONG_PRESS_MS) {
     swLongFired = true;
-    currentPage = 0;
+    popupActive = false;
+    currentPage = cfg.defaultPage;
     scrollIndex = 0;
     scrollPaused = true;
     feedbackUntilMs = 0;
+    lastCycleMs = now;
     needsDisplayRefresh = true;
   } else if (sw == HIGH && lastSwState == LOW && swHeld) {
     lastSwMs = now;
@@ -414,9 +609,11 @@ void pollJoystick() {
       if (currentPage == 3) {
         sendToggleHotspotCommand();
       } else {
-        currentPage = 0;
+        popupActive = false;
+        currentPage = cfg.defaultPage;
         scrollIndex = 0;
         scrollPaused = true;
+        lastCycleMs = now;
         needsDisplayRefresh = true;
       }
     }
@@ -436,21 +633,27 @@ void pollJoystick() {
 
   if (dx < -JOY_THRESHOLD || dy < -JOY_THRESHOLD) {
     // UP / LEFT -> previous page
+    popupActive = false;
     currentPage = (currentPage - 1 + PAGE_COUNT) % PAGE_COUNT;
     joyNeutral = false;
     lastNavMs = now;
+    lastCycleMs = now;
     scrollIndex = 0;
     scrollPaused = true;
     lastScrollMs = now;
+    wakeBacklight(now);
     needsDisplayRefresh = true;
   } else if (dx > JOY_THRESHOLD || dy > JOY_THRESHOLD) {
     // DOWN / RIGHT -> next page
+    popupActive = false;
     currentPage = (currentPage + 1) % PAGE_COUNT;
     joyNeutral = false;
     lastNavMs = now;
+    lastCycleMs = now;
     scrollIndex = 0;
     scrollPaused = true;
     lastScrollMs = now;
+    wakeBacklight(now);
     needsDisplayRefresh = true;
   }
 }
@@ -501,6 +704,8 @@ void setup() {
   advertising->setMinPreferred(0x12);
   BLEDevice::startAdvertising();
 
+  lastActivityMs = millis();
+  lastCycleMs = millis();
   delay(400);
   renderLcd(true);
   Serial.println("PHONE STATION V1 BLE Server Ready.");
@@ -518,11 +723,13 @@ void loop() {
 
   if (bleConnected != prevBleConnected) {
     prevBleConnected = bleConnected;
+    if (bleConnected) wakeBacklight(millis());
     needsDisplayRefresh = true;
   }
 
   pollJoystick();
   updateScrolling();
+  updateAutomation();
 
   if (feedbackUntilMs > 0 && millis() >= feedbackUntilMs) {
     feedbackUntilMs = 0;

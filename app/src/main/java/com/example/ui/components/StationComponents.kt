@@ -307,18 +307,36 @@ fun Lcd16x2MirrorCard(
         computeLcdLines(safePage, telemetry, connection, settings)
     }
 
-    var scrollOffset by remember(safePage, rawLine2) { mutableIntStateOf(0) }
-    LaunchedEffect(rawLine2, safePage) {
+    val isQuiet = com.example.protocol.StationProtocol.isWithinQuietHours(telemetry.clock.timeText, settings)
+    val isLowBatAlert = settings.lowBatteryFlashEnabled &&
+        settings.shareBattery &&
+        !telemetry.battery.isCharging &&
+        telemetry.battery.levelPercent <= settings.lowBatteryThreshold
+
+    var scrollOffset by remember(safePage, rawLine2, settings.scrollSpeed, settings.marqueeWrap) {
+        mutableIntStateOf(0)
+    }
+    LaunchedEffect(rawLine2, safePage, settings.scrollSpeed, settings.marqueeWrap) {
         scrollOffset = 0
         if (rawLine2.length > 16) {
-            val padded = "$rawLine2   "
+            val stepMs = settings.scrollSpeed.intervalMs
+            val limit = if (settings.marqueeWrap) rawLine2.length + 3 else (rawLine2.length - 16).coerceAtLeast(1) + 1
             while (true) {
                 delay(1200L)
                 while (true) {
-                    delay(320L)
-                    scrollOffset = (scrollOffset + 1) % padded.length
+                    delay(stepMs)
+                    scrollOffset = (scrollOffset + 1) % limit
                     if (scrollOffset == 0) break
                 }
+            }
+        }
+    }
+
+    LaunchedEffect(settings.autoCycleSeconds) {
+        if (settings.autoCycleSeconds > 0) {
+            while (true) {
+                delay(settings.autoCycleSeconds * 1000L)
+                onStepPage(1)
             }
         }
     }
@@ -326,23 +344,33 @@ fun Lcd16x2MirrorCard(
     val line1 = rawLine1.take(16).padEnd(16, ' ')
     val line2 = if (rawLine2.length <= 16) {
         rawLine2.padEnd(16, ' ')
-    } else {
+    } else if (settings.marqueeWrap) {
         val padded = "$rawLine2   "
         buildString {
             for (i in 0 until 16) {
                 append(padded[(scrollOffset + i) % padded.length])
             }
         }
+    } else {
+        rawLine2.drop(scrollOffset).take(16).padEnd(16, ' ')
     }
 
     val borderCol by animateColorAsState(
-        targetValue = if (connection.state == BleConnectionState.CONNECTED) {
-            BorderStrong
-        } else {
-            BorderHairline
+        targetValue = when {
+            isLowBatAlert -> SignalRed
+            connection.state == BleConnectionState.CONNECTED -> BorderStrong
+            else -> BorderHairline
         },
         label = "lcd_border",
     )
+
+    val backlightAlpha = if (isQuiet) 0.35f else 1f
+    val statusBadgeText = buildString {
+        append("0x27 I2C")
+        if (isQuiet) append(" • QUIET")
+        else if (isLowBatAlert) append(" • LOW BAT")
+        else if (settings.autoCycleSeconds > 0) append(" • CYCLE ${settings.autoCycleSeconds}S")
+    }
 
     StationCard(
         modifier = modifier,
@@ -371,9 +399,9 @@ fun Lcd16x2MirrorCard(
                 )
             }
             Text(
-                text = "0x27 I2C",
+                text = statusBadgeText,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted,
+                color = if (isLowBatAlert) SignalRed else TextMuted,
             )
         }
 
@@ -392,7 +420,7 @@ fun Lcd16x2MirrorCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
-                    .background(LcdBacklight)
+                    .background(LcdBacklight.copy(alpha = backlightAlpha))
                     .padding(horizontal = 12.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -442,8 +470,8 @@ fun Lcd16x2MirrorCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Home,
-                        contentDescription = "LCD home page",
-                        tint = if (safePage == 0) SignalRed else TextSecondary,
+                        contentDescription = "LCD default page",
+                        tint = if (safePage == settings.defaultPage) SignalRed else TextSecondary,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -491,8 +519,13 @@ private fun computeLcdLines(
     return when (pageIndex) {
         0 -> { // HOME
             val bat = if (settings.shareBattery) "${telemetry.battery.levelPercent}%" else "--%"
-            val line1 = "PHONE STATION"
-            val line2 = "${telemetry.clock.timeText.padEnd(10)} ${bat.padStart(5)}"
+            val timeStr = com.example.protocol.StationProtocol.formatClockForDisplay(
+                telemetry.clock.timeText,
+                settings.use24HourClock,
+            )
+            val spaces = (16 - timeStr.length - bat.length).coerceAtLeast(1)
+            val line1 = if (settings.showDateOnHome) telemetry.clock.dateText else "PHONE STATION"
+            val line2 = timeStr + " ".repeat(spaces) + bat
             line1 to line2
         }
         1 -> { // NOTIFICATIONS
@@ -501,10 +534,18 @@ private fun computeLcdLines(
             } else if (!settings.shareNotifications) {
                 "NOTIFS: PAUSED" to "Sharing disabled"
             } else {
-                val count = telemetry.notifications.size
-                val latest = telemetry.notifications.firstOrNull()
+                val filtered = com.example.protocol.StationProtocol.filterNotifications(
+                    telemetry.notifications,
+                    settings,
+                )
+                val count = filtered.size
+                val latest = filtered.firstOrNull()
                 if (latest == null) {
-                    "NOTIFS: 0" to "No active alerts"
+                    if (telemetry.notifications.isNotEmpty() && settings.mutedNotificationPackages.isNotEmpty()) {
+                        "NOTIFS: 0" to "Filtered apps"
+                    } else {
+                        "NOTIFS: 0" to "No active alerts"
+                    }
                 } else {
                     "N:$count ${latest.appName}" to latest.combinedContent
                 }
@@ -516,9 +557,11 @@ private fun computeLcdLines(
             "BAT: $bat$chargeFlag" to telemetry.deviceName
         }
         3 -> { // SYSTEM
-            val bleStr = if (connection.state == BleConnectionState.CONNECTED) "OK" else "WAIT"
+            val isLinked = connection.state == BleConnectionState.CONNECTED
             val dataStr = if (settings.shareMobileData) telemetry.mobileData.state.protocolValue else "--"
-            "BLE: $bleStr" to "DATA: $dataStr"
+            val line1 = if (isLinked) "BLE: OK    [SW]" else "BLE: WAIT"
+            val line2 = if (isLinked) "DATA:$dataStr   HS:SW" else "DATA: $dataStr"
+            line1 to line2
         }
         else -> { // MUSIC
             if (!settings.shareMusic) {

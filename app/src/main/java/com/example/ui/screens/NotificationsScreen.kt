@@ -15,11 +15,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +49,12 @@ fun NotificationsScreen(
     state: PhoneStationUiState,
     onOpenNotificationAccess: () -> Unit,
     onToggleShareNotifications: (Boolean) -> Unit,
+    onToggleMutedPackage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val granted = state.permissions.notificationListenerGranted
     val items = state.telemetry.notifications
+    val mutedSet = state.settings.mutedNotificationPackages
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -202,21 +208,38 @@ fun NotificationsScreen(
             }
         } else {
             items(items, key = { it.key }) { item ->
+                val isMuted = item.packageName.lowercase() in mutedSet
                 StationCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TechnicalBadge(
-                            text = item.appName,
-                            dotColor = SignalRed,
-                        )
-                        Text(
-                            text = formatClockTime(item.postTimeMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextMuted,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TechnicalBadge(
+                                text = if (isMuted) "${item.appName} • MUTED" else item.appName,
+                                dotColor = if (isMuted) TextMuted else SignalRed,
+                            )
+                            Text(
+                                text = formatClockTime(item.postTimeMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onToggleMutedPackage(item.packageName) },
+                            modifier = Modifier.testTag("notif_mute_button_${item.packageName}"),
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute ${item.appName} on LCD" else "Mute ${item.appName} on LCD",
+                                tint = if (isMuted) StatusAmber else TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     if (item.title.isNotBlank()) {

@@ -47,10 +47,10 @@
 3. Select **PHONE STATION** (marked with a red **MATCH** badge).
 4. Once connected:
    - The app negotiates a larger ATT MTU (up to 247 bytes).
-   - Framed `<<<PS ... PS>>>` payloads sync automatically whenever time, battery, mobile data, notifications, or music change.
+   - Framed `<<<PS ... PS>>>` payloads sync telemetry and all LCD display settings (`BL_SLEEP`, `QUIET`, `POPUP`, `CYCLE`, `SCROLL_MS`, `WRAP`, `DATE_HOME`, `LOW_BAT`, `DEF_PAGE`, `CHG`) automatically.
    - Start the background service in the **SYSTEM** tab to keep syncing with the screen off (within Android's supported background execution limits).
-   - Use the **HW-504 joystick** on the hardware to step through all 5 LCD pages (UP/LEFT = previous, DOWN/RIGHT = next, PRESS = HOME).
-   - On the **SYSTEM (BLE / DATA)** page, a **short press** sends `CMD:TOGGLE_HOTSPOT` to the phone to open Android's **Hotspot & Tethering** screen (or posts a tap-to-open notification when the app is backgrounded). A **long press (> 700 ms)** returns to HOME.
+   - Use the **HW-504 joystick** on the hardware to step through all 5 LCD pages (UP/LEFT = previous, DOWN/RIGHT = next, PRESS = default page).
+   - On the **SYSTEM (BLE / DATA)** page, a **short press** sends `CMD:TOGGLE_HOTSPOT` to the phone to open Android's **Hotspot & Tethering** screen (or posts a tap-to-open notification when the app is backgrounded). A **long press (> 700 ms)** returns to the default page.
 
 ## 6. Android OS Restrictions (Honest Summary)
 - **Hotspot & Mobile Data toggles:** Standard non-system apps cannot silently flip the internet Wi-Fi Hotspot (`TETHER_PRIVILEGED`) or Mobile Data (`MODIFY_PHONE_STATE`) switches on or off—Android restricts both to system/privileged/root apps. Pressing the joystick on the BLE/DATA screen opens Android's official **Hotspot & Tethering** settings screen (`com.android.settings.TetherSettings`) so you can flip it in one tap. Mobile data status is read via `ConnectivityManager` and read-only `Settings.Global` / `TelephonyManager.isDataEnabled` when permitted.

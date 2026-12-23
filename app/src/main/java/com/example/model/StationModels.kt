@@ -79,6 +79,20 @@ data class ProtocolLogEntry(
     val bytes: Int = 0,
 )
 
+enum class ScrollSpeed(val label: String, val intervalMs: Long) {
+    SLOW("SLOW", 550L),
+    NORMAL("NORM", 360L),
+    FAST("FAST", 200L),
+}
+
+enum class StationLcdPage(val index: Int, val label: String) {
+    HOME(0, "HOME"),
+    NOTIFS(1, "NOTIFS"),
+    BATTERY(2, "BAT"),
+    SYSTEM(3, "SYS"),
+    MUSIC(4, "MUSIC"),
+}
+
 data class StationSettings(
     val autoConnect: Boolean = true,
     val autoReconnect: Boolean = true,
@@ -88,6 +102,21 @@ data class StationSettings(
     val shareMobileData: Boolean = true,
     val preferredDeviceAddress: String = "",
     val preferredDeviceName: String = "PHONE STATION",
+    // LCD Display & Behavior Settings
+    val backlightSleepSeconds: Int = 0, // 0 = Always On
+    val quietHoursEnabled: Boolean = false,
+    val quietHoursStartHour: Int = 22, // 0..23
+    val quietHoursEndHour: Int = 7, // 0..23
+    val notifPopupSeconds: Int = 5, // 0 = Off
+    val autoCycleSeconds: Int = 0, // 0 = Off
+    val scrollSpeed: ScrollSpeed = ScrollSpeed.NORMAL,
+    val marqueeWrap: Boolean = true,
+    val use24HourClock: Boolean = true,
+    val showDateOnHome: Boolean = false,
+    val lowBatteryFlashEnabled: Boolean = false,
+    val lowBatteryThreshold: Int = 20, // 10..30%
+    val mutedNotificationPackages: Set<String> = emptySet(),
+    val defaultPage: Int = 0, // 0..4
 )
 
 data class StationTelemetry(
